@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import BottomNav from './components/BottomNav'
 import DashboardPage from './pages/DashboardPage'
 import KittensPage from './pages/KittensPage'
+import NewFosterPage from './pages/NewFosterPage'
 import TimelinePage from './pages/TimelinePage'
 import ReportsPage from './pages/ReportsPage'
 
@@ -24,6 +25,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/foster/new" element={<NewFosterPage />} />
             <Route path="/kittens" element={<KittensPage />} />
             <Route path="/timeline" element={<TimelinePage />} />
             <Route path="/reports" element={<ReportsPage />} />
