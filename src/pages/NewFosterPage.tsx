@@ -9,7 +9,7 @@ import type { Foster } from '../types/database'
 type PageStep = 'checking' | 'archive-prompt' | 'form' | 'submitting'
 
 interface FormState {
-  type: 'pregnant_cat' | 'bottle_baby' | ''
+  type: 'pregnant_cat' | 'nursing_mom' | 'bottle_baby' | ''
   name: string
   breed: string
   apa_number: string
@@ -19,7 +19,7 @@ interface FormState {
   birth_date: string
 }
 
-type FormErrors = Partial<Record<'type' | 'name' | 'intake_date', string>>
+type FormErrors = Partial<Record<'type' | 'name' | 'intake_date' | 'birth_date', string>>
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -32,6 +32,9 @@ function validate(form: FormState): FormErrors {
   if (!form.type) errors.type = 'Select a foster type to continue.'
   if (!form.name.trim()) errors.name = 'Name is required.'
   if (!form.intake_date) errors.intake_date = 'Intake date is required.'
+  if (form.type === 'nursing_mom' && !form.birth_date) {
+    errors.birth_date = 'Birth date is required for a nursing mom.'
+  }
   return errors
 }
 
@@ -109,7 +112,7 @@ export default function NewFosterPage() {
 
     try {
       await createFoster({
-        type: form.type as 'pregnant_cat' | 'bottle_baby',
+        type: form.type as 'pregnant_cat' | 'nursing_mom' | 'bottle_baby',
         name: form.name.trim(),
         breed: form.breed.trim() || null,
         apa_number: form.apa_number.trim() || null,
@@ -195,14 +198,24 @@ export default function NewFosterPage() {
           <legend className="text-sm font-semibold text-gray-700 mb-2">
             Foster type <span className="text-red-500" aria-hidden="true">*</span>
           </legend>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <FosterTypeCard
               id="type-pregnant-cat"
               value="pregnant_cat"
               selected={form.type === 'pregnant_cat'}
               onSelect={() => setField('type', 'pregnant_cat')}
               icon={<Cat size={24} aria-hidden="true" />}
-              label="Pregnant Cat / Nursing Mom"
+              label="Pregnant Mom"
+              hint="Expecting"
+            />
+            <FosterTypeCard
+              id="type-nursing-mom"
+              value="nursing_mom"
+              selected={form.type === 'nursing_mom'}
+              onSelect={() => setField('type', 'nursing_mom')}
+              icon={<Cat size={24} aria-hidden="true" />}
+              label="Nursing Mom"
+              hint="With kittens"
             />
             <FosterTypeCard
               id="type-bottle-baby"
@@ -210,7 +223,8 @@ export default function NewFosterPage() {
               selected={form.type === 'bottle_baby'}
               onSelect={() => setField('type', 'bottle_baby')}
               icon={<Baby size={24} aria-hidden="true" />}
-              label="Bottle Baby (Orphan)"
+              label="Bottle Baby"
+              hint="Orphan"
             />
           </div>
           {errors.type && (
@@ -303,18 +317,22 @@ export default function NewFosterPage() {
           />
         </FormField>
 
-        {/* ── Birth Date (optional) ───────────────────────────────────────── */}
+        {/* ── Birth Date ──────────────────────────────────────────────────── */}
         <FormField
           label="Birth date"
           htmlFor="birth-date"
-          hint="Optional — add now or after birth occurs"
+          required={form.type === 'nursing_mom'}
+          hint={form.type === 'nursing_mom' ? undefined : 'Optional — add now or after birth occurs'}
+          error={errors.birth_date}
         >
           <input
             id="birth-date"
             type="date"
             value={form.birth_date}
             onChange={(e) => setField('birth_date', e.target.value)}
-            className={inputClass(false)}
+            aria-required={form.type === 'nursing_mom'}
+            aria-invalid={!!errors.birth_date}
+            className={inputClass(!!errors.birth_date)}
           />
         </FormField>
 
@@ -395,14 +413,15 @@ interface FosterTypeCardProps {
   onSelect: () => void
   icon: React.ReactNode
   label: string
+  hint?: string
 }
 
-function FosterTypeCard({ id, value, selected, onSelect, icon, label }: FosterTypeCardProps) {
+function FosterTypeCard({ id, value, selected, onSelect, icon, label, hint }: FosterTypeCardProps) {
   return (
     <label
       htmlFor={id}
       className={[
-        'flex flex-col items-center gap-2 rounded-xl border-2 p-4 cursor-pointer text-center',
+        'flex flex-col items-center gap-1.5 rounded-xl border-2 p-3 cursor-pointer text-center',
         'min-h-[44px] transition-colors duration-150',
         selected
           ? 'border-violet-500 bg-violet-50 text-violet-700'
@@ -421,6 +440,11 @@ function FosterTypeCard({ id, value, selected, onSelect, icon, label }: FosterTy
       />
       <span className={selected ? 'text-violet-600' : 'text-gray-400'}>{icon}</span>
       <span className="text-xs font-medium leading-tight">{label}</span>
+      {hint && (
+        <span className={`text-[10px] leading-tight ${selected ? 'text-violet-500' : 'text-gray-400'}`}>
+          {hint}
+        </span>
+      )}
     </label>
   )
 }

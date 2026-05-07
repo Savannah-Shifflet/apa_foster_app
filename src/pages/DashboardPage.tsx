@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
-import { PlusCircle, Cat, Baby, ChevronRight } from 'lucide-react'
+import { PlusCircle, Cat, Baby, ChevronRight, Pencil } from 'lucide-react'
 import { getActiveFoster } from '../lib/fosters'
 import { getKittensForFoster } from '../lib/kittens'
 import KittenCard from '../components/KittenCard'
@@ -9,7 +9,8 @@ import type { Foster, FosterType, Kitten } from '../types/database'
 // ─── Foster type display helpers ──────────────────────────────────────────────
 
 const FOSTER_TYPE_LABEL: Record<FosterType, string> = {
-  pregnant_cat: 'Pregnant Cat / Nursing Mom',
+  pregnant_cat: 'Pregnant Mom (Expecting)',
+  nursing_mom: 'Nursing Mom (With Kittens)',
   bottle_baby: 'Bottle Baby (Orphan)',
   dog: 'Dog',
   cat: 'Cat',
@@ -17,6 +18,7 @@ const FOSTER_TYPE_LABEL: Record<FosterType, string> = {
 
 const FOSTER_TYPE_ICON: Record<FosterType, React.ReactNode> = {
   pregnant_cat: <Cat size={20} aria-hidden="true" />,
+  nursing_mom: <Cat size={20} aria-hidden="true" />,
   bottle_baby: <Baby size={20} aria-hidden="true" />,
   dog: <Cat size={20} aria-hidden="true" />, // placeholder until dog type added
   cat: <Cat size={20} aria-hidden="true" />,
@@ -161,15 +163,25 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* View Details link */}
-            <Link
-              to="/foster/active"
-              className="mt-4 flex items-center justify-center gap-1 rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-700 active:bg-violet-50"
-              data-testid="view-details-link"
-            >
-              View Details
-              <ChevronRight size={14} aria-hidden="true" />
-            </Link>
+            {/* Actions */}
+            <div className="mt-4 flex gap-2">
+              <Link
+                to="/foster/active"
+                className="flex-1 flex items-center justify-center gap-1 rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-700 active:bg-violet-50"
+                data-testid="view-details-link"
+              >
+                View Details
+                <ChevronRight size={14} aria-hidden="true" />
+              </Link>
+              <Link
+                to="/foster/active?edit=1"
+                aria-label="Edit foster"
+                className="flex items-center justify-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 active:bg-gray-50"
+              >
+                <Pencil size={14} aria-hidden="true" />
+                Edit
+              </Link>
+            </div>
           </div>
 
           {/* Kitten summary section */}
@@ -194,7 +206,7 @@ export default function DashboardPage() {
             {kittens.length === 0 ? (
               <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center">
                 <p className="text-sm text-gray-400">
-                  {activeFoster.birth_date
+                  {activeFoster.birth_date || activeFoster.type === 'nursing_mom'
                     ? 'No kittens added yet — tap "View Details" to add kittens'
                     : 'Waiting for birth — tap "View Details" to log birth'}
                 </p>

@@ -2,7 +2,7 @@
 // These are hand-written for now. In a future enhancement, generate
 // them automatically from the Supabase type generator.
 
-export type FosterType = 'pregnant_cat' | 'bottle_baby' | 'dog' | 'cat'
+export type FosterType = 'pregnant_cat' | 'nursing_mom' | 'bottle_baby' | 'dog' | 'cat'
 export type FosterStatus = 'active' | 'archived'
 export type Gender = 'female' | 'male'
 export type KittenGender = 'female' | 'male' | 'unknown'

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { ChevronLeft, PlusCircle, Tag } from 'lucide-react'
-import { getActiveFoster, setFosterBirthDate, assignLitterLetter } from '../lib/fosters'
+import { useNavigate, useLocation } from 'react-router-dom'
+import { ChevronLeft, PlusCircle, Tag, Pencil, Trash2 } from 'lucide-react'
+import { getActiveFoster, setFosterBirthDate, assignLitterLetter, updateFoster, deleteFoster } from '../lib/fosters'
 import { getKittensForFoster, createKitten, updateKittenName } from '../lib/kittens'
 import KittenCard from '../components/KittenCard'
 import type { Foster, Kitten } from '../types/database'
@@ -15,7 +15,21 @@ type PageStep =
   | 'add-kitten'      // Kitten intake form
   | 'assign-letter'   // Litter letter + number form
   | 'name-kittens'    // Name each kitten after letter is assigned
+  | 'edit-foster'     // Edit foster details
+  | 'confirm-delete'  // Delete confirmation
   | 'saving'          // Async in-flight
+
+interface EditFosterFormState {
+  name: string
+  breed: string
+  apa_number: string
+  age_estimate: string
+  gender: 'female' | 'male' | ''
+  intake_date: string
+  birth_date: string
+}
+
+type EditFosterErrors = Partial<Record<'name' | 'intake_date', string>>
 
 interface KittenFormState {
   gender: 'female' | 'male' | 'unknown' | ''
@@ -60,6 +74,7 @@ const EMPTY_LETTER_FORM: LetterFormState = { litter_letter: '', litter_number: '
 
 export default function FosterDetailPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [step, setStep] = useState<PageStep>('loading')
   const [prevStep, setPrevStep] = useState<PageStep>('detail')
   const [foster, setFoster] = useState<Foster | null>(null)
@@ -80,6 +95,12 @@ export default function FosterDetailPage() {
   const [kittenNames, setKittenNames] = useState<KittenNameMap>({})
   const [nameErrors, setNameErrors] = useState<KittenNameErrorMap>({})
 
+  // Edit foster step
+  const [editForm, setEditForm] = useState<EditFosterFormState>({
+    name: '', breed: '', apa_number: '', age_estimate: '', gender: '', intake_date: '', birth_date: '',
+  })
+  const [editErrors, setEditErrors] = useState<EditFosterErrors>({})
+
   // Shared
   const [error, setError] = useState<string | null>(null)
 
@@ -95,12 +116,19 @@ export default function FosterDetailPage() {
         setFoster(f)
         const k = await getKittensForFoster(f.id)
         setKittens(k)
-        setStep('detail')
+        // ?edit=1 query param → open edit form directly
+        const params = new URLSearchParams(location.search)
+        if (params.get('edit') === '1') {
+          openEditForm(f)
+        } else {
+          setStep('detail')
+        }
       } catch {
         navigate('/dashboard', { replace: true })
       }
     }
     void load()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate])
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
@@ -111,15 +139,24 @@ export default function FosterDetailPage() {
     setStep(next)
   }
 
+  function openEditForm(f: Foster) {
+    setEditForm({
+      name: f.name,
+      breed: f.breed ?? '',
+      apa_number: f.apa_number ?? '',
+      age_estimate: f.age_estimate ?? '',
+      gender: f.gender ?? '',
+      intake_date: f.intake_date,
+      birth_date: f.birth_date ?? '',
+    })
+    setEditErrors({})
+    setError(null)
+    setStep('edit-foster')
+  }
+
   function handleLogBirthTap() {
     setBirthDateInput(todayISO())
-    if (foster?.birth_date) {
-      setKittenForm(EMPTY_KITTEN_FORM)
-      setLastSavedKittenName(null)
-      goTo('add-kitten')
-    } else {
-      goTo('set-birth-date')
-    }
+    goTo('set-birth-date')
   }
 
   function handleAddKittenTap() {
@@ -223,6 +260,48 @@ export default function FosterDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to assign litter letter.')
       setStep('assign-letter')
+    }
+  }
+
+  async function handleSaveFosterEdit() {
+    if (!foster) return
+    const errors: EditFosterErrors = {}
+    if (!editForm.name.trim()) errors.name = 'Name is required.'
+    if (!editForm.intake_date) errors.intake_date = 'Intake date is required.'
+    if (Object.keys(errors).length > 0) {
+      setEditErrors(errors)
+      return
+    }
+    setStep('saving')
+    setError(null)
+    try {
+      const updated = await updateFoster(foster.id, {
+        name: editForm.name.trim(),
+        breed: editForm.breed.trim() || null,
+        apa_number: editForm.apa_number.trim() || null,
+        age_estimate: editForm.age_estimate.trim() || null,
+        gender: editForm.gender || null,
+        intake_date: editForm.intake_date,
+        birth_date: editForm.birth_date || null,
+      })
+      setFoster(updated)
+      setStep('detail')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save changes.')
+      setStep('edit-foster')
+    }
+  }
+
+  async function handleDeleteFoster() {
+    if (!foster) return
+    setStep('saving')
+    setError(null)
+    try {
+      await deleteFoster(foster.id)
+      navigate('/dashboard', { replace: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete foster.')
+      setStep('confirm-delete')
     }
   }
 
@@ -574,14 +653,161 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Edit Foster ──────────────────────────────────────────────────────────────
+  if (step === 'edit-foster' || (step === 'saving' && prevStep === 'edit-foster')) {
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setError(null); setEditErrors({}); setStep('detail') }} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Edit Foster</h1>
+
+        <form onSubmit={(e) => e.preventDefault()} className="space-y-4">
+          <div>
+            <label htmlFor="edit-name" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Name <span className="text-red-500" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="edit-name"
+              type="text"
+              value={editForm.name}
+              onChange={(e) => { setEditErrors((p) => ({ ...p, name: undefined })); setEditForm((p) => ({ ...p, name: e.target.value })) }}
+              className={inputClass(!!editErrors.name)}
+            />
+            {editErrors.name && <p role="alert" className="mt-1 text-xs text-red-600">{editErrors.name}</p>}
+          </div>
+
+          <div>
+            <label htmlFor="edit-apa" className="block text-sm font-medium text-gray-700 mb-1.5">APA number</label>
+            <input id="edit-apa" type="text" value={editForm.apa_number} onChange={(e) => setEditForm((p) => ({ ...p, apa_number: e.target.value }))} className={inputClass()} />
+          </div>
+
+          <div>
+            <label htmlFor="edit-breed" className="block text-sm font-medium text-gray-700 mb-1.5">Breed</label>
+            <input id="edit-breed" type="text" value={editForm.breed} onChange={(e) => setEditForm((p) => ({ ...p, breed: e.target.value }))} className={inputClass()} />
+          </div>
+
+          <div>
+            <label htmlFor="edit-age" className="block text-sm font-medium text-gray-700 mb-1.5">Age estimate</label>
+            <input id="edit-age" type="text" value={editForm.age_estimate} onChange={(e) => setEditForm((p) => ({ ...p, age_estimate: e.target.value }))} className={inputClass()} />
+          </div>
+
+          <div>
+            <label htmlFor="edit-gender" className="block text-sm font-medium text-gray-700 mb-1.5">Gender</label>
+            <select id="edit-gender" value={editForm.gender} onChange={(e) => setEditForm((p) => ({ ...p, gender: e.target.value as EditFosterFormState['gender'] }))} className={inputClass()}>
+              <option value="">Unknown / not specified</option>
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="edit-intake" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Intake date <span className="text-red-500" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="edit-intake"
+              type="date"
+              value={editForm.intake_date}
+              onChange={(e) => { setEditErrors((p) => ({ ...p, intake_date: undefined })); setEditForm((p) => ({ ...p, intake_date: e.target.value })) }}
+              className={inputClass(!!editErrors.intake_date)}
+            />
+            {editErrors.intake_date && <p role="alert" className="mt-1 text-xs text-red-600">{editErrors.intake_date}</p>}
+          </div>
+
+          <div>
+            <label htmlFor="edit-birth" className="block text-sm font-medium text-gray-700 mb-1.5">Birth date</label>
+            <input id="edit-birth" type="date" value={editForm.birth_date} onChange={(e) => setEditForm((p) => ({ ...p, birth_date: e.target.value }))} className={inputClass()} />
+          </div>
+
+          {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+
+          <div className="flex flex-col gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleSaveFosterEdit}
+              disabled={step === 'saving'}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+            >
+              {step === 'saving' ? 'Saving…' : 'Save Changes'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setError(null); setEditErrors({}); setStep('detail') }}
+              disabled={step === 'saving'}
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+    )
+  }
+
+  // ── Confirm Delete ───────────────────────────────────────────────────────────
+  if (step === 'confirm-delete' || (step === 'saving' && prevStep === 'confirm-delete')) {
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto">
+        <BackButton onBack={() => { setError(null); setStep('detail') }} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Delete Foster</h1>
+
+        <div className="rounded-xl border border-red-200 bg-red-50 p-5">
+          <p className="font-semibold text-red-900 text-sm">This cannot be undone</p>
+          <p className="mt-1 text-red-800 text-sm">
+            Deleting <span className="font-medium">{foster.name}</span> will permanently remove this foster record and all associated kittens.
+          </p>
+        </div>
+
+        {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
+
+        <div className="mt-6 flex flex-col gap-3">
+          <button
+            onClick={() => { setPrevStep('confirm-delete'); void handleDeleteFoster() }}
+            disabled={step === 'saving'}
+            className="w-full rounded-xl bg-red-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-red-700"
+          >
+            {step === 'saving' ? 'Deleting…' : `Delete ${foster.name}`}
+          </button>
+          <button
+            onClick={() => { setError(null); setStep('detail') }}
+            disabled={step === 'saving'}
+            className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   // ── Detail View ──────────────────────────────────────────────────────────────
   const unnamedKittens = kittens.filter((k) => !k.name)
+  const hasKittenAccess = foster.birth_date || foster.type === 'nursing_mom'
 
   return (
     <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
       <BackButton onBack={() => navigate('/dashboard')} />
 
-      <h1 className="text-2xl font-bold text-gray-900 mb-4">Foster Details</h1>
+      <div className="flex items-center justify-between mb-4">
+        <h1 className="text-2xl font-bold text-gray-900">Foster Details</h1>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => openEditForm(foster)}
+            aria-label="Edit foster"
+            className="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 active:bg-gray-50"
+          >
+            <Pencil size={13} aria-hidden="true" />
+            Edit
+          </button>
+          <button
+            onClick={() => { setError(null); setPrevStep('detail'); setStep('confirm-delete') }}
+            aria-label="Delete foster"
+            className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 active:bg-red-100"
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            Delete
+          </button>
+        </div>
+      </div>
 
       {/* Foster info card */}
       <section
@@ -643,8 +869,8 @@ export default function FosterDetailPage() {
 
       {/* Primary actions */}
       <div className="flex flex-col gap-3 mb-4">
-        {/* Log Birth / Add Kitten */}
-        {!foster.birth_date ? (
+        {/* Log Birth (pregnant cats only, when no birth date set) */}
+        {foster.type === 'pregnant_cat' && !foster.birth_date && (
           <button
             onClick={handleLogBirthTap}
             className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700"
@@ -652,7 +878,10 @@ export default function FosterDetailPage() {
           >
             Log Birth
           </button>
-        ) : (
+        )}
+
+        {/* Add Kitten — shown once birth date is set (or always for nursing_mom) */}
+        {hasKittenAccess && (
           <button
             onClick={handleAddKittenTap}
             className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-violet-300 bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-700 active:bg-violet-100"
@@ -663,8 +892,8 @@ export default function FosterDetailPage() {
           </button>
         )}
 
-        {/* Assign Litter Letter — shown when birth_date set, litter_letter not yet assigned */}
-        {foster.birth_date && !foster.litter_letter && (
+        {/* Assign Litter Letter — shown when birth_date set (or nursing_mom), litter_letter not yet assigned */}
+        {hasKittenAccess && !foster.litter_letter && (
           <button
             onClick={handleAssignLetterTap}
             className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 active:bg-gray-50"
@@ -705,7 +934,7 @@ export default function FosterDetailPage() {
         {kittens.length === 0 ? (
           <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center">
             <p className="text-sm text-gray-400">
-              {foster.birth_date
+              {hasKittenAccess
                 ? 'No kittens added yet — tap "Add Kitten" above'
                 : 'Tap "Log Birth" to begin recording the litter'}
             </p>

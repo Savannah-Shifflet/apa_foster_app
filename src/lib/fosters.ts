@@ -2,7 +2,7 @@ import { supabase } from './supabase'
 import type { Foster } from '../types/database'
 
 export interface CreateFosterInput {
-  type: 'pregnant_cat' | 'bottle_baby'
+  type: 'pregnant_cat' | 'nursing_mom' | 'bottle_baby'
   name: string
   breed: string | null
   apa_number: string | null
@@ -10,6 +10,16 @@ export interface CreateFosterInput {
   gender: 'female' | 'male' | null
   intake_date: string // YYYY-MM-DD
   birth_date: string | null // YYYY-MM-DD
+}
+
+export interface UpdateFosterInput {
+  name?: string
+  breed?: string | null
+  apa_number?: string | null
+  age_estimate?: string | null
+  gender?: 'female' | 'male' | null
+  intake_date?: string
+  birth_date?: string | null
 }
 
 /** Returns the single active foster, or null if none exists. */
@@ -80,4 +90,27 @@ export async function setFosterBirthDate(id: string, birthDate: string): Promise
 
   if (error) throw new Error(error.message)
   return data
+}
+
+/** Updates editable fields on a foster. Returns the updated foster row. */
+export async function updateFoster(id: string, input: UpdateFosterInput): Promise<Foster> {
+  const { data, error } = await supabase
+    .from('fosters')
+    .update(input)
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw new Error(error.message)
+  return data
+}
+
+/** Permanently deletes a foster record and its associated kittens. */
+export async function deleteFoster(id: string): Promise<void> {
+  const { error } = await supabase
+    .from('fosters')
+    .delete()
+    .eq('id', id)
+
+  if (error) throw new Error(error.message)
 }
