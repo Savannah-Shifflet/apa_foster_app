@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+/*
+  Safe-area insets for notched devices (iPhone X+, Android with cutouts).
+  The bottom nav and any fixed elements use these via CSS env() functions.
+*/
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+}
+
+/* Prevent text size adjustment on orientation change (iOS) */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Smooth scrolling for the main content area */
+body {
+  overscroll-behavior-y: none;
+}

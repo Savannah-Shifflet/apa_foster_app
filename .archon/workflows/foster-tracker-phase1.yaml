@@ -1,0 +1,172 @@
+name: foster-tracker-phase1
+description: >
+  Phase 1 foundation for the APA Foster Tracker PWA.
+  Each sub-phase (1.1–1.4) requires user approval before the next begins.
+  Approval nodes capture your feedback so issues can be fixed before moving on.
+interactive: true
+
+nodes:
+  # ── Phase 1.1 already implemented ────────────────────────────────────────────
+  # Run the e2e tests and report results to the user for review.
+  - id: review-1-1
+    prompt: |
+      Review Phase 1.1 — PWA Shell.
+
+      Run the e2e tests and unit tests for Phase 1.1 and report the results:
+        npm run test
+        npm run test:e2e -- --grep "Phase 1.1"
+
+      Then summarize:
+      - Which acceptance criteria pass
+      - Which (if any) fail and why
+      - Any issues the user should be aware of before approving
+    allowed_tools: [Bash, Read, Glob]
+
+  - id: approve-1-1
+    approval:
+      message: |
+        Phase 1.1 — PWA Shell review is above.
+
+        ✅ Approve to proceed to Phase 1.2 (New Foster Flow).
+        ❌ Reject with specific feedback to fix issues first.
+      capture_response: true
+      on_reject:
+        prompt: |
+          Fix the issues identified in the review:
+          $REJECTION_REASON
+
+          After fixing, re-run tests and confirm they pass.
+        max_attempts: 3
+    depends_on: [review-1-1]
+
+  # ── Phase 1.2 — New Foster Flow ───────────────────────────────────────────────
+  - id: implement-1-2
+    prompt: |
+      Implement Phase 1.2 — New Foster Flow.
+
+      Requirements from ROADMAP.md Phase 1.2:
+      - "New Foster" screen with type selector: pregnant_cat | bottle_baby
+      - Fields: name, breed (freeform), APA number, age estimate, gender (select), intake date
+      - Birth date: optional at creation, can be added later
+      - On submit: persist to Supabase fosters table
+      - Only one active foster at a time — if one exists, prompt to archive before creating
+
+      Acceptance criteria:
+      - Foster can create a new foster record in under 60 seconds on mobile
+      - APA number field present and saved
+      - Birth date is optional (save works without it)
+      - Foster type gates what tracking flows appear later
+      - Block creation if active foster exists (show archive prompt)
+
+      Write e2e tests in tests/e2e/phase1-2-new-foster.spec.ts covering all acceptance criteria.
+      Write unit tests for any new components or utilities.
+      Ask the user if anything is unclear before implementing.
+    depends_on: [approve-1-1]
+
+  - id: approve-1-2
+    approval:
+      message: |
+        Phase 1.2 — New Foster Flow implementation is above.
+
+        ✅ Approve to proceed to Phase 1.3 (Kitten Intake).
+        ❌ Reject with feedback to fix issues first.
+      capture_response: true
+      on_reject:
+        prompt: "Fix the following issues: $REJECTION_REASON"
+        max_attempts: 3
+    depends_on: [implement-1-2]
+
+  # ── Phase 1.3 — Kitten Intake ─────────────────────────────────────────────────
+  - id: implement-1-3
+    prompt: |
+      Implement Phase 1.3 — Kitten Intake (Post-Birth).
+
+      Requirements from ROADMAP.md Phase 1.3:
+      - "Log Birth" button on the foster detail screen
+      - If birth_date not set: prompt to enter it before proceeding
+      - After birth date set: sequential "Add Kitten" flow
+      - Per kitten: placeholder_name auto-assigned ("Kitten 1", "Kitten 2"…),
+        gender (select: female/male/unknown), color_markings (text), APA number (optional)
+      - Kittens saved to kittens table linked to foster_id
+      - Foster can add multiple kittens in sequence without leaving the flow
+
+      Acceptance criteria:
+      - "Log Birth" records birth_date and transitions to active-litter state
+      - Kittens appear as placeholders until litter letter assigned
+      - APA number on kittens is optional at birth
+      - Kitten list shows on dashboard with gender and color summary
+
+      Write e2e tests in tests/e2e/phase1-3-kitten-intake.spec.ts.
+      Ask the user if anything is unclear before implementing.
+    depends_on: [approve-1-2]
+
+  - id: approve-1-3
+    approval:
+      message: |
+        Phase 1.3 — Kitten Intake implementation is above.
+
+        ✅ Approve to proceed to Phase 1.4 (Litter Letter Assignment).
+        ❌ Reject with feedback to fix issues first.
+      capture_response: true
+      on_reject:
+        prompt: "Fix the following issues: $REJECTION_REASON"
+        max_attempts: 3
+    depends_on: [implement-1-3]
+
+  # ── Phase 1.4 — Litter Letter Assignment ─────────────────────────────────────
+  - id: implement-1-4
+    prompt: |
+      Implement Phase 1.4 — Litter Letter Assignment.
+
+      Requirements from ROADMAP.md Phase 1.4:
+      - "Assign Litter Letter" action on the foster detail screen
+        (accessible at any time after birth, not required immediately)
+      - Input: litter letter (single A–Z character) + litter number (e.g. "B-24")
+      - After assignment: each kitten shows a name field, client-side validated
+        to start with the assigned letter (clear error message if violated)
+      - Saves litter_letter + litter_number to fosters table
+      - Updates kitten names in the kittens table
+      - Litter letter + number visible on dashboard header for active foster
+      - Persistent "naming incomplete" state visible until all kittens are named
+
+      Acceptance criteria:
+      - Litter letter assignment accessible but not blocking
+      - Name field enforces first letter matches (client-side, clear error)
+      - Litter letter + number visible on dashboard
+
+      Write e2e tests in tests/e2e/phase1-4-litter-letter.spec.ts.
+      Ask the user if anything is unclear before implementing.
+    depends_on: [approve-1-3]
+
+  - id: approve-1-4
+    approval:
+      message: |
+        Phase 1.4 — Litter Letter Assignment implementation is above.
+
+        This completes all Phase 1 sub-phases.
+
+        ✅ Approve to run the full test suite and generate the Phase 1 summary.
+        ❌ Reject with feedback to fix issues first.
+      capture_response: true
+      on_reject:
+        prompt: "Fix the following issues: $REJECTION_REASON"
+        max_attempts: 3
+    depends_on: [implement-1-4]
+
+  # ── Phase 1 Final Validation ──────────────────────────────────────────────────
+  - id: finalize-phase1
+    prompt: |
+      Run the complete test suite and generate the Phase 1 completion report.
+
+        npm run test
+        npm run test:e2e
+        npm run type-check
+        npm run lint
+
+      Report:
+      1. All test results (pass/fail counts)
+      2. All Phase 1 MVP acceptance criteria met (checklist from ROADMAP.md)
+      3. Anything deferred to Phase 2 or flagged for the user's attention
+      4. Instructions for: running the dev server locally, setting up Supabase, and deploying to Vercel
+    allowed_tools: [Bash, Read]
+    depends_on: [approve-1-4]
