@@ -105,6 +105,18 @@ export async function updateFoster(id: string, input: UpdateFosterInput): Promis
   return data
 }
 
+/** Returns all archived fosters, ordered by creation date descending. */
+export async function getArchivedFosters(): Promise<Foster[]> {
+  const { data, error } = await supabase
+    .from('fosters')
+    .select('*')
+    .eq('status', 'archived')
+    .order('created_at', { ascending: false })
+
+  if (error) throw new Error(error.message)
+  return (data ?? []) as Foster[]
+}
+
 /** Permanently deletes a foster record and its associated kittens. */
 export async function deleteFoster(id: string): Promise<void> {
   const { error } = await supabase
@@ -113,4 +125,17 @@ export async function deleteFoster(id: string): Promise<void> {
     .eq('id', id)
 
   if (error) throw new Error(error.message)
+}
+
+/** Updates the notes field for a foster. Pass null to clear. Returns the updated row. */
+export async function updateFosterNotes(id: string, notes: string | null): Promise<Foster> {
+  const { data, error } = await supabase
+    .from('fosters')
+    .update({ notes: notes?.trim() || null })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw new Error(error.message)
+  return data
 }

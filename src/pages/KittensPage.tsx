@@ -1,17 +1,25 @@
 import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { getActiveFoster } from '../lib/fosters'
 import { getKittensForFoster } from '../lib/kittens'
+import { getWeightAlertStatus } from '../lib/weightLogs'
+import type { AlertStatus } from '../lib/weightLogs'
+import { isAlertDismissed, dismissAlert } from '../lib/alertState'
 import KittenCard from '../components/KittenCard'
+import LogFeedingModal from '../components/LogFeedingModal'
 import type { Foster, Kitten } from '../types/database'
 
 type LoadState = 'loading' | 'loaded'
 
 export default function KittensPage() {
+  const navigate = useNavigate()
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [foster, setFoster] = useState<Foster | null>(null)
   const [kittens, setKittens] = useState<Kitten[]>([])
+  const [loggingForKitten, setLoggingForKitten] = useState<Kitten | null>(null)
+  const [alertStatus, setAlertStatus] = useState<Map<string, AlertStatus>>(new Map())
+  const [dismissedKittens, setDismissedKittens] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     async function load() {
@@ -21,6 +29,14 @@ export default function KittensPage() {
         if (f) {
           const k = await getKittensForFoster(f.id)
           setKittens(k)
+          if (k.length > 0) {
+            try {
+              const status = await getWeightAlertStatus(k.map((k) => k.id))
+              setAlertStatus(status)
+            } catch {
+              // non-critical
+            }
+          }
         }
       } catch {
         // treat as no active foster
@@ -30,6 +46,30 @@ export default function KittensPage() {
     }
     void load()
   }, [])
+
+  function hasWeightAlert(kittenId: string): boolean {
+    const status = alertStatus.get(kittenId)
+    if (!status?.isAlerted || !status.latestLogId) return false
+    if (dismissedKittens.has(kittenId)) return false
+    return !isAlertDismissed(kittenId, status.latestLogId)
+  }
+
+  function handleDismissAlert(kittenId: string) {
+    const logId = alertStatus.get(kittenId)?.latestLogId
+    if (logId) dismissAlert(kittenId, logId)
+    setDismissedKittens((prev) => new Set([...prev, kittenId]))
+  }
+
+  // Show log-feeding form when a kitten is selected
+  if (loggingForKitten) {
+    return (
+      <LogFeedingModal
+        kitten={loggingForKitten}
+        onSaved={() => setLoggingForKitten(null)}
+        onClose={() => setLoggingForKitten(null)}
+      />
+    )
+  }
 
   return (
     <div className="p-4 pt-6">
@@ -91,7 +131,24 @@ export default function KittensPage() {
         <>
           <div className="space-y-2" data-testid="kittens-page-list">
             {kittens.map((k) => (
-              <KittenCard key={k.id} kitten={k} />
+              <KittenCard
+                key={k.id}
+                kitten={k}
+                onCardClick={() => navigate(`/kittens/${k.id}`)}
+                hasWeightAlert={hasWeightAlert(k.id)}
+                onDismissAlert={() => handleDismissAlert(k.id)}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setLoggingForKitten(k)}
+                    className="rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white active:bg-violet-700 min-h-[44px]"
+                    aria-label={`Log feeding for ${k.name ?? k.placeholder_name ?? 'kitten'}`}
+                    data-testid={`kittens-log-btn-${k.id}`}
+                  >
+                    Log
+                  </button>
+                }
+              />
             ))}
           </div>
           <Link

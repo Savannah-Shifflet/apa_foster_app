@@ -11,4 +11,10 @@ if (!supabaseUrl || !supabaseAnonKey) {
   )
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+// createClient throws synchronously when supabaseUrl is empty, which crashes
+// the entire module and leaves a blank page. Fall back to a placeholder URL so
+// the app can boot; all API calls will simply fail at runtime instead.
+export const supabase = createClient(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseAnonKey || 'placeholder',
+)

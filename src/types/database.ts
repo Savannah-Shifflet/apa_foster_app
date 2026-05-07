@@ -18,6 +18,7 @@ export type MedicalEventType =
   | 'wellness_exam'
   | 'rabies'
   | 'spay_neuter'
+  | 'marketing_materials'
   | 'other'
 export type EmailType = 'birth_alert' | 'kitten_summary' | 'weekly_weight' | 'mentor_note'
 

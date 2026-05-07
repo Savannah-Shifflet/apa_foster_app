@@ -1,23 +1,37 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { ChevronLeft, PlusCircle, Tag, Pencil, Trash2 } from 'lucide-react'
-import { getActiveFoster, setFosterBirthDate, assignLitterLetter, updateFoster, deleteFoster } from '../lib/fosters'
+import { getActiveFoster, setFosterBirthDate, assignLitterLetter, updateFoster, deleteFoster, archiveFoster, updateFosterNotes } from '../lib/fosters'
 import { getKittensForFoster, createKitten, updateKittenName } from '../lib/kittens'
+import { getMedicalEventsForAnimal, getMilestoneStatus, markMilestoneComplete, calculateMomMilestones } from '../lib/medicalEvents'
+import { getWeightAlertStatus, getEarliestWeightsForKittens, purgeOldWeightLogs } from '../lib/weightLogs'
+import type { AlertStatus } from '../lib/weightLogs'
+import { isAlertDismissed, dismissAlert } from '../lib/alertState'
+import { buildBirthAlertEmail, buildKittenSummaryEmail, wrapKittenSummaryHtml } from '../lib/emailTemplates'
+import { sendEmail } from '../lib/sendEmail'
+import { getMentorEmail } from '../lib/settings'
 import KittenCard from '../components/KittenCard'
+import LogFeedingModal from '../components/LogFeedingModal'
 import type { Foster, Kitten } from '../types/database'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type PageStep =
   | 'loading'
-  | 'detail'          // Default: foster info + kitten list
-  | 'set-birth-date'  // Inline birth-date form
-  | 'add-kitten'      // Kitten intake form
-  | 'assign-letter'   // Litter letter + number form
-  | 'name-kittens'    // Name each kitten after letter is assigned
-  | 'edit-foster'     // Edit foster details
-  | 'confirm-delete'  // Delete confirmation
-  | 'saving'          // Async in-flight
+  | 'detail'                // Default: foster info + kitten list
+  | 'set-birth-date'        // Inline birth-date form
+  | 'birth-alert-preview'   // Phase 3.2: Preview birth-alert email before sending
+  | 'kitten-summary-preview' // Phase 3.3: Preview kitten summary email before sending
+  | 'add-kitten'            // Kitten intake form
+  | 'assign-letter'         // Litter letter + number form
+  | 'name-kittens'          // Name each kitten after letter is assigned
+  | 'edit-kitten-name'      // Edit a single kitten's name
+  | 'edit-foster'           // Edit foster details
+  | 'confirm-delete'        // Delete confirmation
+  | 'confirm-archive'       // Archive confirmation (Phase 6.2)
+  | 'log-feeding'           // Phase 2.1: Log feeding/weight for a kitten
+  | 'edit-foster-notes'     // Phase 8.2: Edit foster notes
+  | 'saving'                // Async in-flight
 
 interface EditFosterFormState {
   name: string
@@ -35,6 +49,7 @@ interface KittenFormState {
   gender: 'female' | 'male' | 'unknown' | ''
   color_markings: string
   apa_number: string
+  name: string
 }
 
 interface LetterFormState {
@@ -67,7 +82,7 @@ function inputClass(hasError = false): string {
   ].join(' ')
 }
 
-const EMPTY_KITTEN_FORM: KittenFormState = { gender: '', color_markings: '', apa_number: '' }
+const EMPTY_KITTEN_FORM: KittenFormState = { gender: '', color_markings: '', apa_number: '', name: '' }
 const EMPTY_LETTER_FORM: LetterFormState = { litter_letter: '', litter_number: '' }
 
 // ─── Page ────────────────────────────────────────────────────────────────────
@@ -95,14 +110,38 @@ export default function FosterDetailPage() {
   const [kittenNames, setKittenNames] = useState<KittenNameMap>({})
   const [nameErrors, setNameErrors] = useState<KittenNameErrorMap>({})
 
+  // Edit single kitten name step
+  const [selectedKitten, setSelectedKitten] = useState<Kitten | null>(null)
+  const [editKittenNameInput, setEditKittenNameInput] = useState('')
+  const [editKittenNameError, setEditKittenNameError] = useState<string | null>(null)
+
   // Edit foster step
   const [editForm, setEditForm] = useState<EditFosterFormState>({
     name: '', breed: '', apa_number: '', age_estimate: '', gender: '', intake_date: '', birth_date: '',
   })
   const [editErrors, setEditErrors] = useState<EditFosterErrors>({})
 
+  // Weight alert state
+  const [alertStatus, setAlertStatus] = useState<Map<string, AlertStatus>>(new Map())
+  const [dismissedKittens, setDismissedKittens] = useState<Set<string>>(new Set())
+
+  // Birth alert email state (Phase 3.2)
+  const [emailSendState, setEmailSendState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
+  const [emailSendError, setEmailSendError] = useState<string | null>(null)
+
+  // Kitten summary email state (Phase 3.3)
+  const [summaryBody, setSummaryBody] = useState('')
+  const [kittenBirthWeights, setKittenBirthWeights] = useState<Map<string, number>>(new Map())
+  const [ksSendState, setKsSendState] = useState<'idle' | 'loading' | 'sending' | 'sent' | 'error'>('idle')
+  const [ksSendError, setKsSendError] = useState<string | null>(null)
+
   // Shared
   const [error, setError] = useState<string | null>(null)
+
+  // Foster notes (Phase 8.2)
+  const [fosterNotesInput, setFosterNotesInput] = useState('')
+  const [fosterNotesSaveError, setFosterNotesSaveError] = useState<string | null>(null)
+  const [momMilestoneEvents, setMomMilestoneEvents] = useState<import('../types/database').MedicalEvent[]>([])
 
   // ── Load on mount ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -116,6 +155,15 @@ export default function FosterDetailPage() {
         setFoster(f)
         const k = await getKittensForFoster(f.id)
         setKittens(k)
+        void loadAlertStatus(k)
+        if (f.birth_date) {
+          try {
+            const momEvents = await getMedicalEventsForAnimal(f.id, 'foster')
+            setMomMilestoneEvents(momEvents)
+          } catch {
+            // non-critical
+          }
+        }
         // ?edit=1 query param → open edit form directly
         const params = new URLSearchParams(location.search)
         if (params.get('edit') === '1') {
@@ -132,6 +180,88 @@ export default function FosterDetailPage() {
   }, [navigate])
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
+
+  async function loadAlertStatus(kittenList: Kitten[]) {
+    if (kittenList.length === 0) return
+    try {
+      const status = await getWeightAlertStatus(kittenList.map((k) => k.id))
+      setAlertStatus(status)
+    } catch {
+      // non-critical — don't surface to user
+    }
+  }
+
+  function hasWeightAlert(kittenId: string): boolean {
+    const status = alertStatus.get(kittenId)
+    if (!status?.isAlerted || !status.latestLogId) return false
+    if (dismissedKittens.has(kittenId)) return false
+    return !isAlertDismissed(kittenId, status.latestLogId)
+  }
+
+  function getStagnationHoursForKitten(kittenId: string): number | null {
+    return alertStatus.get(kittenId)?.stagnationHours ?? null
+  }
+
+  function handleDismissAlertForKitten(kittenId: string) {
+    const logId = alertStatus.get(kittenId)?.latestLogId
+    if (logId) dismissAlert(kittenId, logId)
+    setDismissedKittens((prev) => new Set([...prev, kittenId]))
+  }
+
+  function goToAddKitten() {
+    setKittenForm(EMPTY_KITTEN_FORM)
+    setLastSavedKittenName(null)
+    setEmailSendState('idle')
+    setEmailSendError(null)
+    setStep('add-kitten')
+  }
+
+  async function handleSendBirthAlert() {
+    if (!foster) return
+    const { subject, html } = buildBirthAlertEmail(foster)
+    const to = getMentorEmail()
+    setEmailSendState('sending')
+    setEmailSendError(null)
+    try {
+      await sendEmail({ to, subject, html, type: 'birth_alert', fosterId: foster.id })
+      setEmailSendState('sent')
+    } catch (err) {
+      setEmailSendError(err instanceof Error ? err.message : 'Failed to send email.')
+      setEmailSendState('error')
+    }
+  }
+
+  async function handleSendKittenSummaryTap() {
+    if (!foster) return
+    setKsSendState('loading')
+    setKsSendError(null)
+    try {
+      const weights = await getEarliestWeightsForKittens(kittens.map((k) => k.id))
+      setKittenBirthWeights(weights)
+      const { editableText } = buildKittenSummaryEmail(foster, kittens, weights)
+      setSummaryBody(editableText)
+      setKsSendState('idle')
+      setStep('kitten-summary-preview')
+    } catch {
+      setKsSendState('idle')
+    }
+  }
+
+  async function handleSendKittenSummary() {
+    if (!foster) return
+    const subject = `Kitten Summary — ${foster.name}`
+    const html = wrapKittenSummaryHtml(foster, summaryBody)
+    const to = getMentorEmail()
+    setKsSendState('sending')
+    setKsSendError(null)
+    try {
+      await sendEmail({ to, subject, html, type: 'kitten_summary', fosterId: foster.id })
+      setKsSendState('sent')
+    } catch (err) {
+      setKsSendError(err instanceof Error ? err.message : 'Failed to send email.')
+      setKsSendState('error')
+    }
+  }
 
   function goTo(next: PageStep, from: PageStep = 'detail') {
     setError(null)
@@ -189,9 +319,9 @@ export default function FosterDetailPage() {
     try {
       const updated = await setFosterBirthDate(foster.id, birthDateInput)
       setFoster(updated)
-      setKittenForm(EMPTY_KITTEN_FORM)
-      setLastSavedKittenName(null)
-      setStep('add-kitten')
+      setEmailSendState('idle')
+      setEmailSendError(null)
+      setStep('birth-alert-preview')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save birth date.')
       setStep('set-birth-date')
@@ -200,6 +330,14 @@ export default function FosterDetailPage() {
 
   async function handleSaveKitten(addAnother: boolean) {
     if (!foster) return
+
+    const trimmedName = kittenForm.name.trim()
+    const letter = foster.litter_letter?.toUpperCase()
+    if (letter && trimmedName && !trimmedName.toUpperCase().startsWith(letter)) {
+      setError(`Name must start with "${letter}".`)
+      return
+    }
+
     setStep('saving')
     setError(null)
 
@@ -209,6 +347,7 @@ export default function FosterDetailPage() {
       const kitten = await createKitten({
         foster_id: foster.id,
         placeholder_name: placeholderName,
+        name: trimmedName || null,
         gender: kittenForm.gender || null,
         color_markings: kittenForm.color_markings.trim() || null,
         apa_number: kittenForm.apa_number.trim() || null,
@@ -216,7 +355,7 @@ export default function FosterDetailPage() {
       })
 
       setKittens((prev) => [...prev, kitten])
-      setLastSavedKittenName(placeholderName)
+      setLastSavedKittenName(trimmedName || placeholderName)
 
       if (addAnother) {
         setKittenForm(EMPTY_KITTEN_FORM)
@@ -227,6 +366,40 @@ export default function FosterDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save kitten.')
       setStep('add-kitten')
+    }
+  }
+
+  function handleEditKittenNameTap(kitten: Kitten) {
+    setSelectedKitten(kitten)
+    setEditKittenNameInput(kitten.name ?? '')
+    setEditKittenNameError(null)
+    goTo('edit-kitten-name')
+  }
+
+  function handleLogFeedingTap(kitten: Kitten) {
+    setSelectedKitten(kitten)
+    setError(null)
+    setPrevStep('detail')
+    setStep('log-feeding')
+  }
+
+  async function handleSaveKittenName() {
+    if (!selectedKitten || !foster) return
+    const trimmed = editKittenNameInput.trim()
+    const letter = foster.litter_letter?.toUpperCase()
+    if (letter && trimmed && !trimmed.toUpperCase().startsWith(letter)) {
+      setEditKittenNameError(`Name must start with "${letter}".`)
+      return
+    }
+    setStep('saving')
+    setError(null)
+    try {
+      const updated = await updateKittenName(selectedKitten.id, trimmed || null)
+      setKittens((prev) => prev.map((k) => (k.id === updated.id ? updated : k)))
+      setStep('detail')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save name.')
+      setStep('edit-kitten-name')
     }
   }
 
@@ -302,6 +475,35 @@ export default function FosterDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete foster.')
       setStep('confirm-delete')
+    }
+  }
+
+  async function handleArchiveFoster() {
+    if (!foster) return
+    setStep('saving')
+    setError(null)
+    try {
+      await archiveFoster(foster.id)
+      const kittenIds = kittens.map((k) => k.id)
+      await purgeOldWeightLogs(kittenIds, 90)
+      navigate('/dashboard', { replace: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to archive foster.')
+      setStep('confirm-archive')
+    }
+  }
+
+  async function handleSaveFosterNotes() {
+    if (!foster) return
+    setStep('saving')
+    setFosterNotesSaveError(null)
+    try {
+      const updated = await updateFosterNotes(foster.id, fosterNotesInput || null)
+      setFoster(updated)
+      setStep('detail')
+    } catch (err) {
+      setFosterNotesSaveError(err instanceof Error ? err.message : 'Failed to save notes.')
+      setStep('edit-foster-notes')
     }
   }
 
@@ -396,9 +598,187 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Birth Alert Email Preview ────────────────────────────────────────────────
+  if (step === 'birth-alert-preview') {
+    const { subject, html } = buildBirthAlertEmail(foster)
+    const mentorEmail = getMentorEmail()
+
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => setStep('set-birth-date')} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-1">Send Birth Alert</h1>
+        <p className="text-sm text-gray-500 mb-5">
+          Preview the email before sending to your mentor.
+        </p>
+
+        {/* Recipient */}
+        <p className="text-xs text-gray-500 mb-3">
+          <span className="font-medium">To:</span>{' '}
+          <span data-testid="email-preview-to">{mentorEmail}</span>
+        </p>
+
+        {/* Subject */}
+        <div className="mb-3">
+          <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-0.5">Subject</p>
+          <p className="text-sm font-semibold text-gray-900" data-testid="email-preview-subject">
+            {subject}
+          </p>
+        </div>
+
+        {/* Rendered HTML preview */}
+        <div
+          className="rounded-xl border border-gray-200 bg-white p-4 text-sm mb-5 max-h-72 overflow-y-auto"
+          data-testid="email-preview-body"
+          // eslint-disable-next-line react/no-danger
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+
+        {/* Send state: sent */}
+        {emailSendState === 'sent' ? (
+          <div>
+            <p
+              role="status"
+              className="mb-4 text-sm font-medium text-green-700"
+              data-testid="email-sent-status"
+            >
+              ✓ Email sent to {mentorEmail}.
+            </p>
+            <button
+              type="button"
+              onClick={goToAddKitten}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700"
+              data-testid="continue-to-kittens-button"
+            >
+              Continue — Add Kittens
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {emailSendError && (
+              <p role="alert" className="text-sm text-red-600" data-testid="email-send-error">
+                {emailSendError}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={handleSendBirthAlert}
+              disabled={emailSendState === 'sending'}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+              data-testid="send-email-button"
+            >
+              {emailSendState === 'sending' ? 'Sending…' : 'Send Email'}
+            </button>
+            <button
+              type="button"
+              onClick={goToAddKitten}
+              disabled={emailSendState === 'sending'}
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+              data-testid="skip-email-button"
+            >
+              Skip for Now
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ── Kitten Summary Email Preview ─────────────────────────────────────────────
+  if (step === 'kitten-summary-preview') {
+    const mentorEmail = getMentorEmail()
+    const subject = `Kitten Summary — ${foster.name}`
+
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setKsSendState('idle'); setKsSendError(null); setStep('detail') }} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-1">Send Kitten Summary</h1>
+        <p className="text-sm text-gray-500 mb-5">
+          Preview and edit the email before sending to your mentor.
+        </p>
+
+        {/* Recipient */}
+        <p className="text-xs text-gray-500 mb-3">
+          <span className="font-medium">To:</span>{' '}
+          <span data-testid="ks-email-preview-to">{mentorEmail}</span>
+        </p>
+
+        {/* Subject */}
+        <div className="mb-3">
+          <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-0.5">Subject</p>
+          <p className="text-sm font-semibold text-gray-900" data-testid="ks-email-preview-subject">
+            {subject}
+          </p>
+        </div>
+
+        {/* Editable body */}
+        <div className="mb-5">
+          <label htmlFor="ks-body-textarea" className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
+            Body <span className="font-normal normal-case">(editable)</span>
+          </label>
+          <textarea
+            id="ks-body-textarea"
+            value={summaryBody}
+            onChange={(e) => setSummaryBody(e.target.value)}
+            rows={12}
+            data-testid="ks-email-body-textarea"
+            className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 font-mono focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent resize-none"
+          />
+        </div>
+
+        {/* Send state: sent */}
+        {ksSendState === 'sent' ? (
+          <div>
+            <p
+              role="status"
+              className="mb-4 text-sm font-medium text-green-700"
+              data-testid="ks-email-sent-status"
+            >
+              ✓ Email sent to {mentorEmail}.
+            </p>
+            <button
+              type="button"
+              onClick={() => { setKsSendState('idle'); setStep('detail') }}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700"
+              data-testid="ks-done-button"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {ksSendError && (
+              <p role="alert" className="text-sm text-red-600" data-testid="ks-email-send-error">
+                {ksSendError}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleSendKittenSummary()}
+              disabled={ksSendState === 'sending'}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+              data-testid="ks-send-button"
+            >
+              {ksSendState === 'sending' ? 'Sending…' : 'Send Email'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setKsSendState('idle'); setKsSendError(null); setStep('detail') }}
+              disabled={ksSendState === 'sending'}
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+              data-testid="ks-cancel-button"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   // ── Add Kitten ───────────────────────────────────────────────────────────────
-  if (step === 'add-kitten' || (step === 'saving' && foster.birth_date && !foster.litter_letter && prevStep === 'add-kitten')) {
+  if (step === 'add-kitten' || (step === 'saving' && prevStep === 'add-kitten')) {
     const nextPlaceholder = `Kitten ${kittens.length + 1}`
+    const letter = foster.litter_letter?.toUpperCase()
 
     return (
       <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
@@ -406,11 +786,17 @@ export default function FosterDetailPage() {
 
         <h1 className="text-2xl font-bold text-gray-900 mb-1">Add Kitten</h1>
         <p className="text-sm text-gray-500 mb-2">
-          Adding{' '}
-          <span className="font-medium text-violet-700" data-testid="placeholder-name">
-            {nextPlaceholder}
-          </span>
-          {' '}— name will be assigned after litter letter is received.
+          {letter ? (
+            <>Adding kitten #{kittens.length + 1} — name must start with{' '}
+              <span className="font-bold text-violet-700">"{letter}"</span>
+              {' '}or leave blank to name later.</>
+          ) : (
+            <>Adding{' '}
+              <span className="font-medium text-violet-700" data-testid="placeholder-name">
+                {nextPlaceholder}
+              </span>
+              {' '}— you can name it later by tapping on it.</>
+          )}
         </p>
 
         {lastSavedKittenName && (
@@ -429,6 +815,23 @@ export default function FosterDetailPage() {
         {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
 
         <form aria-label="Add kitten form" onSubmit={(e) => e.preventDefault()} className="space-y-4">
+          {letter && (
+            <div>
+              <label htmlFor="kitten-name" className="block text-sm font-medium text-gray-700 mb-1.5">
+                Name{' '}
+                <span className="font-normal text-gray-400 text-xs">Optional — must start with "{letter}"</span>
+              </label>
+              <input
+                id="kitten-name"
+                type="text"
+                value={kittenForm.name}
+                onChange={(e) => setKittenForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder={`${letter}...`}
+                className={inputClass()}
+              />
+            </div>
+          )}
+
           <div>
             <label htmlFor="kitten-gender" className="block text-sm font-medium text-gray-700 mb-1.5">
               Gender
@@ -653,6 +1056,60 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Edit Single Kitten Name ──────────────────────────────────────────────────
+  if (step === 'edit-kitten-name' || (step === 'saving' && prevStep === 'edit-kitten-name')) {
+    const letter = foster.litter_letter?.toUpperCase()
+    const colorNote = selectedKitten?.color_markings
+
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setError(null); setEditKittenNameError(null); setStep('detail') }} />
+
+        <h1 className="text-2xl font-bold text-gray-900 mb-1">Name Kitten</h1>
+        {colorNote && (
+          <p className="text-sm text-gray-500 mb-6">{colorNote}</p>
+        )}
+
+        {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
+
+        <form aria-label="Edit kitten name form" onSubmit={(e) => e.preventDefault()} className="space-y-4">
+          <div>
+            <label htmlFor="edit-kitten-name-input" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Name
+              {letter && (
+                <span className="ml-1.5 font-normal text-gray-400 text-xs">Must start with "{letter}"</span>
+              )}
+            </label>
+            <input
+              id="edit-kitten-name-input"
+              type="text"
+              value={editKittenNameInput}
+              onChange={(e) => {
+                setEditKittenNameError(null)
+                setEditKittenNameInput(e.target.value)
+              }}
+              placeholder={letter ? `${letter}...` : 'e.g. Mochi'}
+              className={inputClass(!!editKittenNameError)}
+              autoFocus
+            />
+            {editKittenNameError && (
+              <p role="alert" className="mt-1 text-xs text-red-600">{editKittenNameError}</p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSaveKittenName}
+            disabled={step === 'saving' || !editKittenNameInput.trim()}
+            className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+          >
+            {step === 'saving' ? 'Saving…' : 'Save Name'}
+          </button>
+        </form>
+      </div>
+    )
+  }
+
   // ── Edit Foster ──────────────────────────────────────────────────────────────
   if (step === 'edit-foster' || (step === 'saving' && prevStep === 'edit-foster')) {
     return (
@@ -743,6 +1200,45 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Confirm Archive ──────────────────────────────────────────────────────────
+  if (step === 'confirm-archive' || (step === 'saving' && prevStep === 'confirm-archive')) {
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto">
+        <BackButton onBack={() => { setError(null); setStep('detail') }} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Archive Foster</h1>
+
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+          <p className="font-semibold text-amber-900 text-sm">Archive this foster record?</p>
+          <p className="mt-1 text-amber-800 text-sm">
+            <span className="font-medium">{foster.name}</span> will be moved to past fosters.
+            Weight logs older than 90 days will be purged to save space. This can be reviewed later.
+          </p>
+        </div>
+
+        {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
+
+        <div className="mt-6 flex flex-col gap-3">
+          <button
+            onClick={() => { setPrevStep('confirm-archive'); void handleArchiveFoster() }}
+            disabled={step === 'saving'}
+            data-testid="confirm-archive-button"
+            className="w-full rounded-xl bg-amber-500 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-amber-600"
+          >
+            {step === 'saving' ? 'Archiving…' : `Archive ${foster.name}`}
+          </button>
+          <button
+            onClick={() => { setError(null); setStep('detail') }}
+            disabled={step === 'saving'}
+            data-testid="cancel-archive-button"
+            className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   // ── Confirm Delete ───────────────────────────────────────────────────────────
   if (step === 'confirm-delete' || (step === 'saving' && prevStep === 'confirm-delete')) {
     return (
@@ -779,6 +1275,67 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Log Feeding ──────────────────────────────────────────────────────────────
+  if (step === 'log-feeding' && selectedKitten) {
+    return (
+      <LogFeedingModal
+        kitten={selectedKitten}
+        onSaved={() => { void loadAlertStatus(kittens); setStep('detail') }}
+        onClose={() => setStep('detail')}
+      />
+    )
+  }
+
+  // ── Edit Foster Notes ────────────────────────────────────────────────────────
+  if (step === 'edit-foster-notes') {
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setFosterNotesSaveError(null); setStep('detail') }} />
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Foster Notes</h1>
+
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="foster-notes-textarea" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Notes
+            </label>
+            <textarea
+              id="foster-notes-textarea"
+              value={fosterNotesInput}
+              onChange={(e) => setFosterNotesInput(e.target.value)}
+              rows={6}
+              placeholder="Care observations, vet notes, behavior…"
+              data-testid="foster-notes-textarea"
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent resize-none"
+            />
+          </div>
+
+          {fosterNotesSaveError && (
+            <p role="alert" className="text-sm text-red-600">{fosterNotesSaveError}</p>
+          )}
+
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={handleSaveFosterNotes}
+              data-testid="save-foster-notes-button"
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700"
+            >
+              Save Notes
+            </button>
+            <button
+              type="button"
+              onClick={() => { setFosterNotesSaveError(null); setStep('detail') }}
+              data-testid="cancel-foster-notes-button"
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   // ── Detail View ──────────────────────────────────────────────────────────────
   const unnamedKittens = kittens.filter((k) => !k.name)
   const hasKittenAccess = foster.birth_date || foster.type === 'nursing_mom'
@@ -797,6 +1354,14 @@ export default function FosterDetailPage() {
           >
             <Pencil size={13} aria-hidden="true" />
             Edit
+          </button>
+          <button
+            onClick={() => { setError(null); setPrevStep('detail'); setStep('confirm-archive') }}
+            aria-label="Archive foster"
+            data-testid="archive-foster-button"
+            className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700 active:bg-amber-100"
+          >
+            Archive
           </button>
           <button
             onClick={() => { setError(null); setPrevStep('detail'); setStep('confirm-delete') }}
@@ -918,6 +1483,18 @@ export default function FosterDetailPage() {
             </span>
           </button>
         )}
+
+        {/* Send Kitten Summary — shown when litter letter assigned and at least one kitten is named */}
+        {foster.litter_letter && kittens.some((k) => k.name) && (
+          <button
+            onClick={() => void handleSendKittenSummaryTap()}
+            disabled={ksSendState === 'loading'}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 active:bg-gray-50 disabled:opacity-50"
+            data-testid="send-kitten-summary-button"
+          >
+            {ksSendState === 'loading' ? 'Loading…' : 'Send Kitten Summary'}
+          </button>
+        )}
       </div>
 
       {/* Kitten list */}
@@ -942,11 +1519,86 @@ export default function FosterDetailPage() {
         ) : (
           <div className="space-y-2" data-testid="kitten-list">
             {kittens.map((k) => (
-              <KittenCard key={k.id} kitten={k} />
+              <KittenCard
+                key={k.id}
+                kitten={k}
+                onCardClick={() => navigate(`/kittens/${k.id}`)}
+                hasWeightAlert={hasWeightAlert(k.id)}
+                onDismissAlert={() => handleDismissAlertForKitten(k.id)}
+                stagnationHours={getStagnationHoursForKitten(k.id)}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => handleLogFeedingTap(k)}
+                    className="rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white active:bg-violet-700 min-h-[44px]"
+                    aria-label={`Log feeding for ${k.name ?? k.placeholder_name ?? 'kitten'}`}
+                    data-testid={`log-feeding-btn-${k.id}`}
+                  >
+                    Log
+                  </button>
+                }
+              />
             ))}
           </div>
         )}
       </section>
+
+      {/* Mom's Care section — shown once birth date is set */}
+      {foster.birth_date && (
+        <section aria-label="Mom's care" className="mt-6" data-testid="mom-care-section">
+          <h2 className="text-sm font-semibold text-gray-700 mb-3">Mom's Care</h2>
+
+          {/* Notes */}
+          <div className="rounded-xl border border-gray-200 bg-white p-4 mb-3">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-gray-600 uppercase tracking-wide">Notes</h3>
+              <button
+                type="button"
+                onClick={() => { setFosterNotesInput(foster.notes ?? ''); setFosterNotesSaveError(null); setStep('edit-foster-notes') }}
+                data-testid="edit-foster-notes-button"
+                className="flex items-center gap-1 text-xs font-semibold text-gray-600 active:text-gray-900"
+              >
+                <Pencil size={12} aria-hidden="true" />
+                Edit
+              </button>
+            </div>
+            {foster.notes ? (
+              <p className="text-sm text-gray-700 whitespace-pre-wrap" data-testid="foster-notes-display">
+                {foster.notes}
+              </p>
+            ) : (
+              <p className="text-sm text-gray-400 italic" data-testid="foster-notes-empty">
+                No notes yet
+              </p>
+            )}
+          </div>
+
+          {/* Milestones */}
+          <div className="space-y-2" data-testid="mom-milestone-list">
+            {calculateMomMilestones(foster.birth_date).map((milestone) => {
+              const today = new Date().toISOString().split('T')[0]
+              const status = getMilestoneStatus(milestone, momMilestoneEvents, today)
+              return (
+                <MomMilestoneCard
+                  key={milestone.key}
+                  milestone={milestone}
+                  status={status}
+                  fosterId={foster.id}
+                  onMarkDone={async () => {
+                    try {
+                      await markMilestoneComplete(foster.id, 'foster', milestone.eventType, milestone.dueDate)
+                      const updated = await getMedicalEventsForAnimal(foster.id, 'foster')
+                      setMomMilestoneEvents(updated)
+                    } catch {
+                      // non-critical
+                    }
+                  }}
+                />
+              )
+            })}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
@@ -964,5 +1616,59 @@ function BackButton({ onBack }: { onBack: () => void }) {
       <ChevronLeft size={18} aria-hidden="true" />
       Back
     </button>
+  )
+}
+
+// ─── MomMilestoneCard ─────────────────────────────────────────────────────────
+
+const MOM_STATUS_CONFIG: Record<
+  import('../lib/medicalEvents').MilestoneStatus,
+  { label: string; borderClass: string; badgeClass: string }
+> = {
+  complete:  { label: 'Complete',  borderClass: 'border-green-200 bg-green-50',  badgeClass: 'bg-green-100 text-green-700' },
+  overdue:   { label: 'Overdue',   borderClass: 'border-red-200 bg-red-50',      badgeClass: 'bg-red-100 text-red-700' },
+  'due-soon':{ label: 'Due soon',  borderClass: 'border-amber-200 bg-amber-50',  badgeClass: 'bg-amber-100 text-amber-700' },
+  upcoming:  { label: 'Upcoming',  borderClass: 'border-gray-200 bg-white',      badgeClass: 'bg-gray-100 text-gray-500' },
+}
+
+function MomMilestoneCard({
+  milestone,
+  status,
+  onMarkDone,
+}: {
+  milestone: import('../lib/medicalEvents').CalculatedMilestone
+  status: import('../lib/medicalEvents').MilestoneStatus
+  fosterId: string
+  onMarkDone: () => void
+}) {
+  const cfg = MOM_STATUS_CONFIG[status]
+  const dueDateFormatted = new Date(milestone.dueDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+
+  return (
+    <div
+      className={`rounded-xl border px-4 py-3 ${cfg.borderClass}`}
+      data-testid={`mom-milestone-${milestone.key}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-gray-900">{milestone.label}</p>
+          <p className="text-xs text-gray-500 mt-0.5">{milestone.description}</p>
+          <p className="text-xs text-gray-400 mt-1">{dueDateFormatted}</p>
+        </div>
+        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${cfg.badgeClass}`}>
+          {cfg.label}
+        </span>
+      </div>
+      {status !== 'complete' && (
+        <button
+          type="button"
+          onClick={onMarkDone}
+          data-testid={`mark-mom-done-${milestone.key}`}
+          className="mt-3 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 active:bg-gray-50"
+        >
+          Mark Done
+        </button>
+      )}
+    </div>
   )
 }

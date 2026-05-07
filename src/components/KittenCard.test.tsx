@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { describe, it, expect } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, it, expect, vi } from 'vitest'
 import KittenCard, { kittenDisplayName } from './KittenCard'
 import type { Kitten } from '../types/database'
 
@@ -102,5 +103,71 @@ describe('KittenCard', () => {
   it('has accessible aria-label with kitten name', () => {
     render(<KittenCard kitten={baseKitten} />)
     expect(screen.getByRole('generic', { name: 'Kitten: Kitten 1' })).toBeInTheDocument()
+  })
+})
+
+// ─── Weight alert banner ──────────────────────────────────────────────────────
+
+describe('KittenCard — weight alert', () => {
+  it('shows alert banner when hasWeightAlert is true', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert onDismissAlert={() => {}} />)
+    expect(screen.getByTestId('weight-alert-banner')).toBeInTheDocument()
+    expect(screen.getByText(/no weight gain in 24h — consider force feeding/i)).toBeInTheDocument()
+  })
+
+  it('does not show alert banner when hasWeightAlert is false', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert={false} />)
+    expect(screen.queryByTestId('weight-alert-banner')).not.toBeInTheDocument()
+  })
+
+  it('does not show alert banner when hasWeightAlert is omitted', () => {
+    render(<KittenCard kitten={baseKitten} />)
+    expect(screen.queryByTestId('weight-alert-banner')).not.toBeInTheDocument()
+  })
+
+  it('shows dismiss button when onDismissAlert is provided', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert onDismissAlert={() => {}} />)
+    expect(screen.getByRole('button', { name: /dismiss weight alert/i })).toBeInTheDocument()
+  })
+
+  it('does not show dismiss button when onDismissAlert is not provided', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert />)
+    expect(screen.queryByRole('button', { name: /dismiss weight alert/i })).not.toBeInTheDocument()
+  })
+
+  it('calls onDismissAlert when dismiss button is clicked', async () => {
+    const user = userEvent.setup()
+    const mockDismiss = vi.fn()
+    render(<KittenCard kitten={baseKitten} hasWeightAlert onDismissAlert={mockDismiss} />)
+    await user.click(screen.getByRole('button', { name: /dismiss weight alert/i }))
+    expect(mockDismiss).toHaveBeenCalledOnce()
+  })
+
+  it('alert banner has role="alert" for screen readers', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert />)
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('shows 24h tier message when stagnationHours is 24', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert stagnationHours={24} />)
+    expect(screen.getByTestId('weight-alert-banner')).toBeInTheDocument()
+    expect(screen.getByText(/consider force feeding/i)).toBeInTheDocument()
+  })
+
+  it('shows 48h tier message when stagnationHours is 48', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert stagnationHours={48} />)
+    expect(screen.getByText(/medical request form/i)).toBeInTheDocument()
+  })
+
+  it('shows 48h tier message when stagnationHours is greater than 48', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert stagnationHours={60} />)
+    expect(screen.getByText(/medical request form/i)).toBeInTheDocument()
+  })
+
+  it('shows 24h tier message when stagnationHours is null (default to amber tier)', () => {
+    render(<KittenCard kitten={baseKitten} hasWeightAlert stagnationHours={null} />)
+    expect(screen.getByTestId('weight-alert-banner')).toBeInTheDocument()
+    // Should not show the 48h message
+    expect(screen.queryByText(/medical request form/i)).not.toBeInTheDocument()
   })
 })
