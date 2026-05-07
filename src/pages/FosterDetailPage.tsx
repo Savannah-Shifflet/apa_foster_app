@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronLeft, PlusCircle } from 'lucide-react'
-import { getActiveFoster, setFosterBirthDate } from '../lib/fosters'
-import { getKittensForFoster, createKitten } from '../lib/kittens'
+import { ChevronLeft, PlusCircle, Tag } from 'lucide-react'
+import { getActiveFoster, setFosterBirthDate, assignLitterLetter } from '../lib/fosters'
+import { getKittensForFoster, createKitten, updateKittenName } from '../lib/kittens'
 import KittenCard from '../components/KittenCard'
 import type { Foster, Kitten } from '../types/database'
 
@@ -11,8 +11,10 @@ import type { Foster, Kitten } from '../types/database'
 type PageStep =
   | 'loading'
   | 'detail'          // Default: foster info + kitten list
-  | 'set-birth-date'  // Inline birth-date form (shown when Log Birth tapped, no birth_date set)
+  | 'set-birth-date'  // Inline birth-date form
   | 'add-kitten'      // Kitten intake form
+  | 'assign-letter'   // Litter letter + number form
+  | 'name-kittens'    // Name each kitten after letter is assigned
   | 'saving'          // Async in-flight
 
 interface KittenFormState {
@@ -20,6 +22,14 @@ interface KittenFormState {
   color_markings: string
   apa_number: string
 }
+
+interface LetterFormState {
+  litter_letter: string
+  litter_number: string
+}
+
+type KittenNameMap = Record<string, string>
+type KittenNameErrorMap = Record<string, string | null>
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -44,20 +54,36 @@ function inputClass(hasError = false): string {
 }
 
 const EMPTY_KITTEN_FORM: KittenFormState = { gender: '', color_markings: '', apa_number: '' }
+const EMPTY_LETTER_FORM: LetterFormState = { litter_letter: '', litter_number: '' }
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
 export default function FosterDetailPage() {
   const navigate = useNavigate()
   const [step, setStep] = useState<PageStep>('loading')
+  const [prevStep, setPrevStep] = useState<PageStep>('detail')
   const [foster, setFoster] = useState<Foster | null>(null)
   const [kittens, setKittens] = useState<Kitten[]>([])
+
+  // Birth date step
   const [birthDateInput, setBirthDateInput] = useState(todayISO())
+
+  // Add kitten step
   const [kittenForm, setKittenForm] = useState<KittenFormState>(EMPTY_KITTEN_FORM)
-  const [error, setError] = useState<string | null>(null)
   const [lastSavedKittenName, setLastSavedKittenName] = useState<string | null>(null)
 
-  // Load active foster + its kittens on mount
+  // Assign letter step
+  const [letterForm, setLetterForm] = useState<LetterFormState>(EMPTY_LETTER_FORM)
+  const [letterError, setLetterError] = useState<string | null>(null)
+
+  // Name kittens step
+  const [kittenNames, setKittenNames] = useState<KittenNameMap>({})
+  const [nameErrors, setNameErrors] = useState<KittenNameErrorMap>({})
+
+  // Shared
+  const [error, setError] = useState<string | null>(null)
+
+  // ── Load on mount ────────────────────────────────────────────────────────────
   useEffect(() => {
     async function load() {
       try {
@@ -77,25 +103,46 @@ export default function FosterDetailPage() {
     void load()
   }, [navigate])
 
-  // Auto-update birthDateInput to today when re-entering the birth date step
-  function handleLogBirthTap() {
+  // ── Handlers ─────────────────────────────────────────────────────────────────
+
+  function goTo(next: PageStep, from: PageStep = 'detail') {
     setError(null)
+    setPrevStep(from)
+    setStep(next)
+  }
+
+  function handleLogBirthTap() {
     setBirthDateInput(todayISO())
     if (foster?.birth_date) {
-      // Birth already recorded — go straight to add-kitten
       setKittenForm(EMPTY_KITTEN_FORM)
       setLastSavedKittenName(null)
-      setStep('add-kitten')
+      goTo('add-kitten')
     } else {
-      setStep('set-birth-date')
+      goTo('set-birth-date')
     }
   }
 
   function handleAddKittenTap() {
-    setError(null)
     setKittenForm(EMPTY_KITTEN_FORM)
     setLastSavedKittenName(null)
-    setStep('add-kitten')
+    goTo('add-kitten')
+  }
+
+  function handleAssignLetterTap() {
+    setLetterForm(EMPTY_LETTER_FORM)
+    setLetterError(null)
+    goTo('assign-letter')
+  }
+
+  function handleNameKittensTap() {
+    // Pre-fill with existing names
+    const initial: KittenNameMap = {}
+    kittens.forEach((k) => {
+      initial[k.id] = k.name ?? ''
+    })
+    setKittenNames(initial)
+    setNameErrors({})
+    goTo('name-kittens')
   }
 
   async function handleConfirmBirthDate() {
@@ -146,6 +193,82 @@ export default function FosterDetailPage() {
     }
   }
 
+  async function handleAssignLetter() {
+    if (!foster) return
+    const letter = letterForm.litter_letter.trim()
+    if (!letter || !/^[A-Za-z]$/.test(letter)) {
+      setLetterError('Enter a single letter (A–Z).')
+      return
+    }
+    setLetterError(null)
+    setStep('saving')
+    setError(null)
+    try {
+      const updated = await assignLitterLetter(
+        foster.id,
+        letter,
+        letterForm.litter_number.trim(),
+      )
+      setFoster(updated)
+      // If there are kittens, go straight to naming
+      if (kittens.length > 0) {
+        const initial: KittenNameMap = {}
+        kittens.forEach((k) => { initial[k.id] = k.name ?? '' })
+        setKittenNames(initial)
+        setNameErrors({})
+        setStep('name-kittens')
+      } else {
+        setStep('detail')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to assign litter letter.')
+      setStep('assign-letter')
+    }
+  }
+
+  async function handleSaveNames() {
+    if (!foster?.litter_letter) return
+    const letter = foster.litter_letter.toUpperCase()
+
+    // Validate: any non-empty name must start with the assigned letter
+    const errors: KittenNameErrorMap = {}
+    let hasError = false
+    kittens.forEach((k) => {
+      const val = (kittenNames[k.id] ?? '').trim()
+      if (val && val[0].toUpperCase() !== letter) {
+        errors[k.id] = `Name must start with "${letter}".`
+        hasError = true
+      }
+    })
+
+    if (hasError) {
+      setNameErrors(errors)
+      return
+    }
+
+    setStep('saving')
+    setError(null)
+    try {
+      const updates = kittens
+        .filter((k) => (kittenNames[k.id] ?? '').trim())
+        .map((k) => updateKittenName(k.id, kittenNames[k.id].trim()))
+
+      const saved = await Promise.all(updates)
+
+      // Merge updated kittens back into state
+      setKittens((prev) =>
+        prev.map((k) => {
+          const updated = saved.find((s) => s.id === k.id)
+          return updated ?? k
+        }),
+      )
+      setStep('detail')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save kitten names.')
+      setStep('name-kittens')
+    }
+  }
+
   // ── Loading ──────────────────────────────────────────────────────────────────
   if (step === 'loading') {
     return (
@@ -181,9 +304,7 @@ export default function FosterDetailPage() {
           />
         </div>
 
-        {error && (
-          <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>
-        )}
+        {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
 
         <button
           onClick={handleConfirmBirthDate}
@@ -197,7 +318,7 @@ export default function FosterDetailPage() {
   }
 
   // ── Add Kitten ───────────────────────────────────────────────────────────────
-  if (step === 'add-kitten' || (step === 'saving' && foster.birth_date)) {
+  if (step === 'add-kitten' || (step === 'saving' && foster.birth_date && !foster.litter_letter && prevStep === 'add-kitten')) {
     const nextPlaceholder = `Kitten ${kittens.length + 1}`
 
     return (
@@ -213,7 +334,6 @@ export default function FosterDetailPage() {
           {' '}— name will be assigned after litter letter is received.
         </p>
 
-        {/* Success toast from previous save */}
         {lastSavedKittenName && (
           <div
             role="status"
@@ -227,16 +347,9 @@ export default function FosterDetailPage() {
           </div>
         )}
 
-        {error && (
-          <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>
-        )}
+        {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
 
-        <form
-          aria-label="Add kitten form"
-          onSubmit={(e) => e.preventDefault()}
-          className="space-y-4"
-        >
-          {/* Gender */}
+        <form aria-label="Add kitten form" onSubmit={(e) => e.preventDefault()} className="space-y-4">
           <div>
             <label htmlFor="kitten-gender" className="block text-sm font-medium text-gray-700 mb-1.5">
               Gender
@@ -245,10 +358,7 @@ export default function FosterDetailPage() {
               id="kitten-gender"
               value={kittenForm.gender}
               onChange={(e) =>
-                setKittenForm((p) => ({
-                  ...p,
-                  gender: e.target.value as KittenFormState['gender'],
-                }))
+                setKittenForm((p) => ({ ...p, gender: e.target.value as KittenFormState['gender'] }))
               }
               className={inputClass()}
             >
@@ -259,7 +369,6 @@ export default function FosterDetailPage() {
             </select>
           </div>
 
-          {/* Color / markings */}
           <div>
             <label htmlFor="kitten-color" className="block text-sm font-medium text-gray-700 mb-1.5">
               Color / markings
@@ -274,7 +383,6 @@ export default function FosterDetailPage() {
             />
           </div>
 
-          {/* APA number (optional) */}
           <div>
             <label htmlFor="kitten-apa" className="block text-sm font-medium text-gray-700 mb-1.5">
               APA number{' '}
@@ -290,7 +398,6 @@ export default function FosterDetailPage() {
             />
           </div>
 
-          {/* Buttons */}
           <div className="flex flex-col gap-3 pt-2">
             <button
               type="button"
@@ -314,7 +421,162 @@ export default function FosterDetailPage() {
     )
   }
 
+  // ── Assign Litter Letter ─────────────────────────────────────────────────────
+  if (step === 'assign-letter' || (step === 'saving' && prevStep === 'assign-letter')) {
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setError(null); setLetterError(null); setStep('detail') }} />
+
+        <h1 className="text-2xl font-bold text-gray-900 mb-1">Assign Litter Letter</h1>
+        <p className="text-sm text-gray-500 mb-6">
+          Your APA mentor assigns this letter after birth. It becomes the first letter of each kitten's name.
+        </p>
+
+        <form
+          aria-label="Assign litter letter form"
+          onSubmit={(e) => e.preventDefault()}
+          className="space-y-4"
+        >
+          {/* Litter letter */}
+          <div>
+            <label htmlFor="litter-letter-input" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Litter letter{' '}
+              <span className="font-normal text-gray-400 text-xs">One letter, e.g. B</span>
+            </label>
+            <input
+              id="litter-letter-input"
+              type="text"
+              inputMode="text"
+              maxLength={1}
+              value={letterForm.litter_letter}
+              onChange={(e) => {
+                setLetterError(null)
+                setLetterForm((p) => ({ ...p, litter_letter: e.target.value.toUpperCase() }))
+              }}
+              placeholder="B"
+              data-testid="litter-letter-input"
+              className={inputClass(!!letterError)}
+            />
+            {letterError && (
+              <p role="alert" className="mt-1 text-xs text-red-600">{letterError}</p>
+            )}
+          </div>
+
+          {/* Litter number */}
+          <div>
+            <label htmlFor="litter-number-input" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Litter number{' '}
+              <span className="font-normal text-gray-400 text-xs">Optional — e.g. B-24</span>
+            </label>
+            <input
+              id="litter-number-input"
+              type="text"
+              value={letterForm.litter_number}
+              onChange={(e) => setLetterForm((p) => ({ ...p, litter_number: e.target.value }))}
+              placeholder="e.g. B-24"
+              data-testid="litter-number-input"
+              className={inputClass()}
+            />
+          </div>
+
+          {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
+
+          <button
+            type="button"
+            onClick={handleAssignLetter}
+            disabled={step === 'saving'}
+            className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+          >
+            {step === 'saving' ? 'Saving…' : 'Assign Letter'}
+          </button>
+        </form>
+      </div>
+    )
+  }
+
+  // ── Name Kittens ─────────────────────────────────────────────────────────────
+  if (step === 'name-kittens' || (step === 'saving' && prevStep === 'name-kittens')) {
+    const letter = foster.litter_letter?.toUpperCase() ?? ''
+
+    return (
+      <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
+        <BackButton onBack={() => { setError(null); setNameErrors({}); setStep('detail') }} />
+
+        <h1 className="text-2xl font-bold text-gray-900 mb-1">Name Kittens</h1>
+        <p className="text-sm text-gray-500 mb-6">
+          Each name must start with{' '}
+          <span className="font-bold text-violet-700">"{letter}"</span>.
+          Leave blank to name later.
+        </p>
+
+        {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}
+
+        <form
+          aria-label="Name kittens form"
+          onSubmit={(e) => e.preventDefault()}
+          className="space-y-4"
+        >
+          {kittens.map((kitten) => {
+            const fieldError = nameErrors[kitten.id]
+            const displayLabel = kitten.name ?? kitten.placeholder_name ?? 'Unnamed'
+            return (
+              <div key={kitten.id}>
+                <label
+                  htmlFor={`kitten-name-${kitten.id}`}
+                  className="block text-sm font-medium text-gray-700 mb-1.5"
+                >
+                  {displayLabel}
+                  {kitten.color_markings && (
+                    <span className="ml-1.5 font-normal text-gray-400 text-xs">
+                      ({kitten.color_markings})
+                    </span>
+                  )}
+                </label>
+                <input
+                  id={`kitten-name-${kitten.id}`}
+                  type="text"
+                  value={kittenNames[kitten.id] ?? ''}
+                  onChange={(e) => {
+                    setNameErrors((prev) => ({ ...prev, [kitten.id]: null }))
+                    setKittenNames((prev) => ({ ...prev, [kitten.id]: e.target.value }))
+                  }}
+                  placeholder={`${letter}...`}
+                  data-testid={`kitten-name-input-${kitten.id}`}
+                  className={inputClass(!!fieldError)}
+                />
+                {fieldError && (
+                  <p role="alert" className="mt-1 text-xs text-red-600">{fieldError}</p>
+                )}
+              </div>
+            )
+          })}
+
+          <div className="flex flex-col gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleSaveNames}
+              disabled={step === 'saving'}
+              className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white disabled:opacity-50 active:bg-violet-700"
+            >
+              {step === 'saving' ? 'Saving…' : 'Save Names'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setError(null); setNameErrors({}); setStep('detail') }}
+              disabled={step === 'saving'}
+              className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3.5 text-sm font-semibold text-gray-700 disabled:opacity-50"
+            >
+              Skip for Now
+            </button>
+          </div>
+        </form>
+      </div>
+    )
+  }
+
   // ── Detail View ──────────────────────────────────────────────────────────────
+  const unnamedKittens = kittens.filter((k) => !k.name)
+
   return (
     <div className="p-4 pt-6 max-w-lg mx-auto pb-10">
       <BackButton onBack={() => navigate('/dashboard')} />
@@ -336,7 +598,10 @@ export default function FosterDetailPage() {
             )}
           </div>
           {foster.litter_number && (
-            <span className="rounded-full bg-violet-600 px-3 py-1 text-xs font-bold text-white shrink-0">
+            <span
+              className="rounded-full bg-violet-600 px-3 py-1 text-xs font-bold text-white shrink-0"
+              data-testid="litter-number-badge"
+            >
               {foster.litter_number}
             </span>
           )}
@@ -365,28 +630,66 @@ export default function FosterDetailPage() {
               <p className="font-medium">{foster.age_estimate}</p>
             </div>
           )}
+          {foster.litter_letter && (
+            <div>
+              <span className="text-gray-400">Litter letter</span>
+              <p className="font-medium" data-testid="litter-letter-display">
+                {foster.litter_letter}
+              </p>
+            </div>
+          )}
         </div>
       </section>
 
-      {/* Birth / Litter actions */}
-      {!foster.birth_date ? (
-        <button
-          onClick={handleLogBirthTap}
-          className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700 mb-4"
-          data-testid="log-birth-button"
-        >
-          Log Birth
-        </button>
-      ) : (
-        <button
-          onClick={handleAddKittenTap}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-violet-300 bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-700 active:bg-violet-100 mb-4"
-          data-testid="add-kitten-button"
-        >
-          <PlusCircle size={16} aria-hidden="true" />
-          Add Kitten
-        </button>
-      )}
+      {/* Primary actions */}
+      <div className="flex flex-col gap-3 mb-4">
+        {/* Log Birth / Add Kitten */}
+        {!foster.birth_date ? (
+          <button
+            onClick={handleLogBirthTap}
+            className="w-full rounded-xl bg-violet-600 px-4 py-3.5 text-sm font-semibold text-white active:bg-violet-700"
+            data-testid="log-birth-button"
+          >
+            Log Birth
+          </button>
+        ) : (
+          <button
+            onClick={handleAddKittenTap}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-violet-300 bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-700 active:bg-violet-100"
+            data-testid="add-kitten-button"
+          >
+            <PlusCircle size={16} aria-hidden="true" />
+            Add Kitten
+          </button>
+        )}
+
+        {/* Assign Litter Letter — shown when birth_date set, litter_letter not yet assigned */}
+        {foster.birth_date && !foster.litter_letter && (
+          <button
+            onClick={handleAssignLetterTap}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 active:bg-gray-50"
+            data-testid="assign-letter-button"
+          >
+            <Tag size={16} aria-hidden="true" />
+            Assign Litter Letter
+          </button>
+        )}
+
+        {/* Name Kittens — shown when litter_letter is assigned and some kittens are still unnamed */}
+        {foster.litter_letter && unnamedKittens.length > 0 && (
+          <button
+            onClick={handleNameKittensTap}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-violet-300 bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-700 active:bg-violet-100"
+            data-testid="name-kittens-button"
+          >
+            <Tag size={16} aria-hidden="true" />
+            Name Kittens
+            <span className="ml-1 rounded-full bg-violet-200 px-2 py-0.5 text-xs">
+              {unnamedKittens.length} unnamed
+            </span>
+          </button>
+        )}
+      </div>
 
       {/* Kitten list */}
       <section aria-label="Kittens in this litter">

@@ -25,6 +25,19 @@ export async function getKittensForFoster(fosterId: string): Promise<Kitten[]> {
   return data ?? []
 }
 
+/** Updates the assigned name for a kitten. Returns the updated row. */
+export async function updateKittenName(id: string, name: string): Promise<Kitten> {
+  const { data, error } = await supabase
+    .from('kittens')
+    .update({ name })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw new Error(error.message)
+  return data
+}
+
 /** Inserts a new kitten record and returns it. */
 export async function createKitten(input: CreateKittenInput): Promise<Kitten> {
   const { data, error } = await supabase

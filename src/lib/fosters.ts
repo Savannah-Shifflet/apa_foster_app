@@ -47,6 +47,26 @@ export async function archiveFoster(id: string): Promise<void> {
 }
 
 /**
+ * Saves the litter letter and litter number assigned by the APA mentor.
+ * Returns the updated foster row.
+ */
+export async function assignLitterLetter(
+  id: string,
+  litterLetter: string,
+  litterNumber: string,
+): Promise<Foster> {
+  const { data, error } = await supabase
+    .from('fosters')
+    .update({ litter_letter: litterLetter.toUpperCase(), litter_number: litterNumber })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw new Error(error.message)
+  return data
+}
+
+/**
  * Records the birth date on a foster, transitioning it to active-litter state.
  * Returns the updated foster row.
  */
