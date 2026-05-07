@@ -14,6 +14,14 @@ import { test, expect, type Page, type Route } from '@playwright/test'
 // ─── Shared mocks ────────────────────────────────────────────────────────────
 
 const SUPABASE_REST = '**/rest/v1/fosters**'
+const KITTENS_REST = '**/rest/v1/kittens**'
+
+/** Return an empty kittens array for any GET — used by tests that visit /dashboard. */
+async function mockKittensEmpty(page: Page) {
+  await page.route(KITTENS_REST, async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+  })
+}
 
 const mockFoster = {
   id: 'test-foster-uuid',
@@ -270,6 +278,7 @@ test.describe('Phase 1.2 — Successful submission', () => {
   test('created foster appears on dashboard', async ({ page }) => {
     // After creation, dashboard fetches active foster and shows it
     await mockSupabase(page, { activeFoster: null })
+    await mockKittensEmpty(page)
     await page.goto('/foster/new')
     await expect(page.getByRole('form', { name: /new foster form/i })).toBeVisible()
 
@@ -325,6 +334,7 @@ test.describe('Phase 1.2 — One active foster at a time [AC-5]', () => {
 
   test('cancel button goes back to /dashboard', async ({ page }) => {
     await mockSupabase(page, { activeFoster: mockFoster })
+    await mockKittensEmpty(page)
     await page.goto('/foster/new')
 
     await expect(page.getByRole('button', { name: /cancel/i })).toBeVisible()
@@ -337,6 +347,7 @@ test.describe('Phase 1.2 — One active foster at a time [AC-5]', () => {
     page,
   }) => {
     await mockSupabase(page, { activeFoster: mockFoster })
+    await mockKittensEmpty(page)
     await page.goto('/dashboard')
 
     // The active foster card should show instead

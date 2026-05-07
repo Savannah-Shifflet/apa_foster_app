@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { PlusCircle, Cat, Baby } from 'lucide-react'
+import { useNavigate, Link } from 'react-router-dom'
+import { PlusCircle, Cat, Baby, ChevronRight } from 'lucide-react'
 import { getActiveFoster } from '../lib/fosters'
-import type { Foster, FosterType } from '../types/database'
+import { getKittensForFoster } from '../lib/kittens'
+import KittenCard from '../components/KittenCard'
+import type { Foster, FosterType, Kitten } from '../types/database'
 
 // ─── Foster type display helpers ──────────────────────────────────────────────
 
@@ -36,24 +38,35 @@ export default function DashboardPage() {
   const navigate = useNavigate()
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [activeFoster, setActiveFoster] = useState<Foster | null>(null)
+  const [kittens, setKittens] = useState<Kitten[]>([])
 
-  const fetchActiveFoster = useCallback(() => {
+  const fetchData = useCallback(() => {
     setLoadState('loading')
     getActiveFoster()
-      .then((foster) => {
+      .then(async (foster) => {
         setActiveFoster(foster)
+        if (foster) {
+          try {
+            const k = await getKittensForFoster(foster.id)
+            setKittens(k)
+          } catch {
+            setKittens([])
+          }
+        } else {
+          setKittens([])
+        }
         setLoadState('loaded')
       })
       .catch(() => {
-        // Supabase not configured; treat as no active foster
         setActiveFoster(null)
+        setKittens([])
         setLoadState('loaded')
       })
   }, [])
 
   useEffect(() => {
-    fetchActiveFoster()
-  }, [fetchActiveFoster])
+    fetchData()
+  }, [fetchData])
 
   return (
     <div className="p-4 pt-6">
@@ -147,16 +160,61 @@ export default function DashboardPage() {
                 </div>
               )}
             </div>
+
+            {/* View Details link */}
+            <Link
+              to="/foster/active"
+              className="mt-4 flex items-center justify-center gap-1 rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-700 active:bg-violet-50"
+              data-testid="view-details-link"
+            >
+              View Details
+              <ChevronRight size={14} aria-hidden="true" />
+            </Link>
           </div>
 
-          {/* Kitten list placeholder — populated in Phase 1.3 */}
-          <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center">
-            <p className="text-sm text-gray-400">
-              {activeFoster.birth_date
-                ? 'No kittens added yet — tap "Log Birth" to add kittens'
-                : 'Waiting for birth — tap "Log Birth" when the litter arrives'}
-            </p>
-          </div>
+          {/* Kitten summary section */}
+          <section aria-label="Kittens summary">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-sm font-semibold text-gray-700">
+                Kittens
+                {kittens.length > 0 && (
+                  <span className="ml-1.5 text-gray-400 font-normal">({kittens.length})</span>
+                )}
+              </h2>
+              {kittens.length > 0 && (
+                <Link
+                  to="/foster/active"
+                  className="text-xs text-violet-600 font-medium"
+                >
+                  Manage
+                </Link>
+              )}
+            </div>
+
+            {kittens.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center">
+                <p className="text-sm text-gray-400">
+                  {activeFoster.birth_date
+                    ? 'No kittens added yet — tap "View Details" to add kittens'
+                    : 'Waiting for birth — tap "View Details" to log birth'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2" data-testid="dashboard-kitten-list">
+                {kittens.slice(0, 3).map((k) => (
+                  <KittenCard key={k.id} kitten={k} />
+                ))}
+                {kittens.length > 3 && (
+                  <Link
+                    to="/foster/active"
+                    className="block rounded-xl border border-gray-200 bg-white px-4 py-3 text-center text-xs text-gray-500 font-medium"
+                  >
+                    +{kittens.length - 3} more — view all
+                  </Link>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       )}
     </div>

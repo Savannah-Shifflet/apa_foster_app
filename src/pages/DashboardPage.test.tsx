@@ -3,9 +3,13 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import DashboardPage from './DashboardPage'
 
-// ─── Mock the fosters service ─────────────────────────────────────────────────
+// ─── Mock the fosters + kittens services ─────────────────────────────────────
 vi.mock('../lib/fosters', () => ({
   getActiveFoster: vi.fn(),
+}))
+
+vi.mock('../lib/kittens', () => ({
+  getKittensForFoster: vi.fn(),
 }))
 
 const mockNavigate = vi.fn()
@@ -15,6 +19,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 })
 
 import { getActiveFoster } from '../lib/fosters'
+import { getKittensForFoster } from '../lib/kittens'
 
 const mockFoster = {
   id: 'foster-uuid-1',
@@ -44,6 +49,7 @@ function renderDashboard() {
 describe('DashboardPage — no active foster', () => {
   beforeEach(() => {
     vi.mocked(getActiveFoster).mockResolvedValue(null)
+    vi.mocked(getKittensForFoster).mockResolvedValue([])
     mockNavigate.mockClear()
   })
 
@@ -66,6 +72,7 @@ describe('DashboardPage — no active foster', () => {
 describe('DashboardPage — active foster exists', () => {
   beforeEach(() => {
     vi.mocked(getActiveFoster).mockResolvedValue(mockFoster)
+    vi.mocked(getKittensForFoster).mockResolvedValue([])
     mockNavigate.mockClear()
   })
 

@@ -45,3 +45,19 @@ export async function archiveFoster(id: string): Promise<void> {
 
   if (error) throw new Error(error.message)
 }
+
+/**
+ * Records the birth date on a foster, transitioning it to active-litter state.
+ * Returns the updated foster row.
+ */
+export async function setFosterBirthDate(id: string, birthDate: string): Promise<Foster> {
+  const { data, error } = await supabase
+    .from('fosters')
+    .update({ birth_date: birthDate })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw new Error(error.message)
+  return data
+}
